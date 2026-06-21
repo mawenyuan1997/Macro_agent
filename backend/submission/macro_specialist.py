@@ -154,7 +154,7 @@ class MacroSpecialist:
             raise ValueError("No matching FRED series were found for this question.")
 
         selected = series[: min(3, len(series))]
-        start_date = self._infer_start_date(question)
+        start_date = plan.get("observation_start")
         observations = {
             item.id: self.fred.observations(
                 item.id,
@@ -164,7 +164,7 @@ class MacroSpecialist:
             for item in selected
         }
 
-        chart_path = self._maybe_plot(question, selected, observations)
+        chart_path = self._maybe_plot(question, selected, observations, needs_chart=bool(plan.get("needs_chart")))
         answer = self._write_answer(question, selected, observations, chart_path)
         sources = [f"FRED series {item.id}: {item.title}" for item in selected]
         return SpecialistResponse(answer=answer, series=selected, sources=sources, chart_path=chart_path)
@@ -176,6 +176,7 @@ class MacroSpecialist:
 Return only JSON with:
 - search_queries: 2 to 4 short strings likely to find FRED series.
 - needs_chart: true if the user asks to plot, chart, compare over time, or analyze a historical pattern.
+- observation_start: YYYY-MM-DD if the question asks for a date range or lookback window, otherwise null.
 
 Question: {question}
 """
@@ -229,12 +230,19 @@ Chart path:
             raw = self.planner_chain.invoke({"question": question})
             parsed = self._parse_json(raw)
             queries = parsed.get("search_queries") or fallback
+            needs_chart = parsed.get("needs_chart")
             return {
                 "search_queries": self._normalize_queries(queries, fallback),
-                "needs_chart": bool(parsed.get("needs_chart")) or self._looks_like_chart(question),
+                "needs_chart": needs_chart if isinstance(needs_chart, bool) else self._looks_like_chart(question),
+                "observation_start": self._normalize_observation_start(parsed.get("observation_start"))
+                or self._infer_start_date(question),
             }
         except Exception:
-            return {"search_queries": fallback, "needs_chart": self._looks_like_chart(question)}
+            return {
+                "search_queries": fallback,
+                "needs_chart": self._looks_like_chart(question),
+                "observation_start": self._infer_start_date(question),
+            }
 
     def _discover_series(self, plan: dict[str, Any]) -> list[FredSeries]:
         seen: set[str] = set()
@@ -299,8 +307,10 @@ Chart path:
         question: str,
         series: list[FredSeries],
         observations: dict[str, pd.DataFrame],
+        *,
+        needs_chart: bool,
     ) -> str | None:
-        if not self._looks_like_chart(question):
+        if not needs_chart:
             return None
 
         usable = [(item, observations[item.id]) for item in series if not observations[item.id].empty]
@@ -334,6 +344,20 @@ Chart path:
     def _normalize_queries(values: Iterable[Any], fallback: list[str]) -> list[str]:
         queries = [str(value).strip() for value in values if str(value).strip()]
         return queries[:4] or fallback
+
+    @staticmethod
+    def _normalize_observation_start(value: Any) -> str | None:
+        if value is None:
+            return None
+
+        candidate = str(value).strip()
+        if not candidate or candidate.lower() in {"none", "null"}:
+            return None
+
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", candidate):
+            return None
+
+        return candidate
 
     @staticmethod
     def _looks_like_chart(question: str) -> bool:

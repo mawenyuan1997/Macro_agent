@@ -20,7 +20,20 @@ cd backend
 poetry install
 ```
 
-If you do not use Poetry, install the equivalent dependencies from `backend/pyproject.toml` into a Python 3.12 environment.
+If you do not use Poetry, create a Python 3.12 virtualenv in `backend/.venv` and install the runtime dependencies there:
+
+```bash
+cd backend
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python \
+  openai==1.44.0 \
+  httpx==0.27.2 \
+  python-dotenv==1.0.1 \
+  langchain==0.2.16 \
+  pandas==2.2.3 \
+  matplotlib==3.9.2 \
+  requests==2.32.3
+```
 
 Install frontend dependencies:
 
@@ -95,6 +108,13 @@ There is one smoke test that uses the real OpenAI key to verify the LangChain/Op
 ```bash
 cd backend
 poetry run python -m unittest tests.test_openai_smoke
+```
+
+Or, if you used the uv virtualenv:
+
+```bash
+cd backend
+.venv/bin/python -m unittest tests.test_openai_smoke
 ```
 
 It skips if `OPENAI_API_KEY` is missing.

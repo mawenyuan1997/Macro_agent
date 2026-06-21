@@ -27,6 +27,7 @@ class OpenAISmokeTest(unittest.TestCase):
 
         self.assertTrue(plan["search_queries"])
         self.assertIsInstance(plan["needs_chart"], bool)
+        self.assertIn("observation_start", plan)
 
 
 if __name__ == "__main__":
