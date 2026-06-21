@@ -18,7 +18,10 @@ class DummyFredClient:
     pass
 
 
-@unittest.skipUnless(os.environ.get("OPENAI_API_KEY"), "OPENAI_API_KEY is required")
+@unittest.skipUnless(
+    os.environ.get("OPENAI_API_KEY") and os.environ.get("FRED_API_KEY"),
+    "OPENAI_API_KEY and FRED_API_KEY are required",
+)
 class OpenAISmokeTest(unittest.TestCase):
     def test_openai_builds_a_fred_search_plan(self):
         specialist = MacroSpecialist(fred_client=DummyFredClient())
@@ -32,6 +35,35 @@ class OpenAISmokeTest(unittest.TestCase):
         self.assertIsInstance(plan["needs_chart"], bool)
         self.assertIn("observation_start", plan)
         self.assertIn("observation_end", plan)
+
+    def test_ask_real_gdp_uses_latest_fred_value(self):
+        specialist = MacroSpecialist()
+        expected = specialist.fred.observations("GDPC1", limit=1)
+        latest = specialist._latest_observation(expected)
+        self.assertIsNotNone(latest)
+
+        response = specialist.ask("What is the current real GDP of the US?")
+        series_ids = {series.id for series in response.series}
+
+        self.assertIn("GDPC1", series_ids)
+        self.assertIn("GDPC1", response.answer)
+        self.assertTrue(
+            self._answer_contains_value(response.answer, latest["value"]),
+            msg=f"Expected latest GDPC1 value {latest['value']} in answer: {response.answer}",
+        )
+
+    @staticmethod
+    def _answer_contains_value(answer: str, value: float) -> bool:
+        compact_answer = answer.replace(",", "")
+        candidates = {
+            f"{value}",
+            f"{value:.1f}",
+            f"{value:.2f}",
+            f"{value:.3f}",
+            f"{value / 1000:.2f}",
+            f"{value / 1000:.3f}",
+        }
+        return any(candidate in compact_answer for candidate in candidates)
 
 
 if __name__ == "__main__":

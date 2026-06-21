@@ -204,7 +204,7 @@ Question: {question}
             """You are a macroeconomics analyst. Answer using only the supplied FRED data.
 
 Be concise, cite FRED series ids by name, and say when data is missing or not enough for a strong conclusion.
-Use the latest observations field for current-value questions.
+Use the latest observations field for current-value questions, and include the exact latest numeric value from that field.
 Mention that a chart is shown below only when chart_available is true. Do not print file paths or URLs.
 
 Question:
