@@ -82,7 +82,7 @@ cd frontend
 pnpm run dev
 ```
 
-The frontend defaults to `http://localhost:8000/chat`. To point it elsewhere:
+In development, Vite proxies `/chat` to `http://127.0.0.1:8000/chat`. To point the UI at another backend:
 
 ```bash
 VITE_CHAT_API_URL=http://localhost:8000/chat pnpm run dev

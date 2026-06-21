@@ -16,8 +16,10 @@ import matplotlib
 import pandas as pd
 import requests
 from dotenv import load_dotenv
+from langchain_core.messages import BaseMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
+from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import RunnableLambda
 from openai import OpenAI
 
@@ -185,7 +187,8 @@ Question: {question}
             """You are a macroeconomics analyst. Answer using only the supplied FRED data.
 
 Be concise, cite FRED series ids by name, and say when data is missing or not enough for a strong conclusion.
-If a chart path is provided, mention that a chart was generated.
+Use the latest observations field for current-value questions.
+Mention a generated chart only when chart_path is not empty. If chart_path is empty, do not mention a chart.
 
 Question:
 {question}
@@ -196,16 +199,26 @@ Series metadata:
 Recent observations:
 {observations}
 
+Latest observations:
+{latest_observations}
+
 Chart path:
 {chart_path}
 """
         )
         return prompt | RunnableLambda(self._call_openai) | StrOutputParser()
 
-    def _call_openai(self, prompt: str) -> str:
+    def _call_openai(self, prompt: str | PromptValue | BaseMessage) -> str:
+        if isinstance(prompt, PromptValue):
+            prompt_text = prompt.to_string()
+        elif isinstance(prompt, BaseMessage):
+            prompt_text = str(prompt.content)
+        else:
+            prompt_text = str(prompt)
+
         response = self.openai.chat.completions.create(
             model=self.model,
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{"role": "user", "content": prompt_text}],
             temperature=0.1,
         )
         return response.choices[0].message.content or ""
@@ -256,14 +269,30 @@ Chart path:
             series_id: frame.tail(12).assign(date=lambda df: df["date"].dt.strftime("%Y-%m-%d")).to_dict("records")
             for series_id, frame in observations.items()
         }
+        latest = {
+            series_id: self._latest_observation(frame)
+            for series_id, frame in observations.items()
+        }
         return self.answer_chain.invoke(
             {
                 "question": question,
                 "series_metadata": json.dumps(metadata, indent=2),
                 "observations": json.dumps(recent, indent=2),
+                "latest_observations": json.dumps(latest, indent=2),
                 "chart_path": chart_path or "",
             }
         )
+
+    @staticmethod
+    def _latest_observation(frame: pd.DataFrame) -> dict[str, Any] | None:
+        if frame.empty:
+            return None
+
+        row = frame.iloc[-1]
+        return {
+            "date": row["date"].strftime("%Y-%m-%d"),
+            "value": float(row["value"]),
+        }
 
     def _maybe_plot(
         self,

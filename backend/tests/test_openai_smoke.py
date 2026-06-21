@@ -22,7 +22,8 @@ class OpenAISmokeTest(unittest.TestCase):
     def test_openai_builds_a_fred_search_plan(self):
         specialist = MacroSpecialist(fred_client=DummyFredClient())
 
-        plan = specialist._build_search_plan("What is the current GDP of the US?")
+        raw_plan = specialist.planner_chain.invoke({"question": "What is the current GDP of the US?"})
+        plan = specialist._parse_json(raw_plan)
 
         self.assertTrue(plan["search_queries"])
         self.assertIsInstance(plan["needs_chart"], bool)

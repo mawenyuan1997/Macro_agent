@@ -26,7 +26,7 @@ const initialMessages: ChatMessage[] = [
   },
 ]
 
-const apiUrl = import.meta.env.VITE_CHAT_API_URL ?? 'http://localhost:8000/chat'
+const apiUrl = import.meta.env.VITE_CHAT_API_URL ?? '/chat'
 
 function getResponseText(data: unknown): string {
   if (typeof data === 'string') {
@@ -109,11 +109,15 @@ function App() {
         body: JSON.stringify({ question: trimmedQuestion }),
       })
 
+      const data = await response.json()
       if (!response.ok) {
-        throw new Error(`Backend returned ${response.status}`)
+        const backendMessage =
+          data && typeof data === 'object' && 'error' in data
+            ? String((data as Record<string, unknown>).error)
+            : `Backend returned ${response.status}`
+        throw new Error(backendMessage)
       }
 
-      const data = await response.json()
       const assistantMessage: ChatMessage = {
         id: crypto.randomUUID(),
         role: 'assistant',

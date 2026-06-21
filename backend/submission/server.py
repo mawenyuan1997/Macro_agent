@@ -22,7 +22,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        if self.path != "/chat":
+        if self.path not in {"/chat", "/api/chat"}:
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
             return
 
