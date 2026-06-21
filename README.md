@@ -1,93 +1,133 @@
-# Mana Take-Home: AI Macro Specialist
+# AI Macro Specialist
 
-## Overview
+This project implements a small macroeconomic analyst that discovers FRED series, retrieves observations, and uses OpenAI through a LangChain prompt pipeline to answer user questions.
 
-Build a backend system that implements an AI-powered Macroeconomics Specialist — part of a larger collection of financial analyst AIs. The specialist should answer questions about macroeconomic indicators by retrieving data from the [FRED API](https://fred.stlouisfed.org/docs/api/fred/), then use OpenAI for analysis and insight.
+The backend is the core submission. The frontend is a simple Vite chat UI that can post to the backend `/chat` endpoint.
 
-We care most about **thoughtfulness in design**, **elegance of the solution**, and **extensibility/maintainability**. This assignment tests how well you can build a base system that could grow into a production system. Your writeup is as important as your code. You can use AI to assist in writing code but please do not use AI for your writeup.
+## Setup
 
-**Time guidance:** ~4 hours
+Create a `.env` file at the repository root:
 
-## What We Provide
+```bash
+OPENAI_API_KEY=...
+FRED_API_KEY=...
+```
 
-### LLM Wrappers (`mana/llms/`)
+Install backend dependencies:
 
-Two ready-to-use wrappers for OpenAI's API:
+```bash
+cd backend
+poetry install
+```
 
-- **`OpenAI`** — standard chat completion wrapper (streaming, retries, token counting)
-- **`InstructorOpenAI`** — structured output wrapper using [Instructor](https://github.com/jxnl/instructor), returns typed Pydantic models
+If you do not use Poetry, install the equivalent dependencies from `backend/pyproject.toml` into a Python 3.12 environment.
 
-See `backend/samples/` for usage examples of both. You do not need to use these, but they might be helpful.
+Install frontend dependencies:
 
-### Sample Data (`backend/data/`)
+```bash
+cd frontend
+pnpm install
+```
 
-We include SEC filings and natural rate estimates as reference data. **This data is not required for the assignment** — it's provided as inspiration for how the system might be extended to additional data sources in the future. You do not need to use it.
+## Run The Backend
 
-### API Keys
+From the `backend` directory:
 
-You have been provided API keys for OpenAI, Pinecone Serverless, and FRED. For Pinecone, create an index called `takehome-macro-firstname-lastname`. Note that you do not need to use Pinecone unless it is required in your architecture. 
+```bash
+poetry run python -m submission.macro_specialist "What is the current GDP of the US?"
+```
 
-## Requirements
+For JSON output:
 
-### 1. MacroSpecialist Class
+```bash
+poetry run python -m submission.macro_specialist --json "Plot US unemployment rate over the past 20 years."
+```
 
-Design and implement a `MacroSpecialist` class that orchestrates data retrieval and analysis. This is the core of the assignment — focus on clean abstractions that would allow the system to grow.
+To run the HTTP API used by the frontend:
 
-### 2. FRED Data Integration
+```bash
+poetry run python -m submission.server --port 8000
+```
 
-Integrate with the [FRED API](https://fred.stlouisfed.org/docs/api/fred/) to fetch economic data. The system should be able to query **any data series available on FRED**, not just a fixed set. The specialist should be able to discover and retrieve relevant series based on the user's question.
+The API exposes:
 
-### 3. Interface
+```text
+GET  /health
+POST /chat
+```
 
-The backend should expose an interface for interaction. A **CLI is acceptable** as a minimum, but a basic chat frontend (React, Streamlit, or similar) is a bonus.
+`POST /chat` accepts:
 
-### 4. Testing
+```json
+{ "question": "What is the current interest rate set by the Federal Reserve?" }
+```
 
-Write tests for the MacroSpecialist class and retrieval system. Focus on meaningful tests that validate core behavior.
+and returns:
 
-## Sample Questions
+```json
+{
+  "answer": "...",
+  "series": [],
+  "sources": [],
+  "chart_path": null
+}
+```
 
-The system should be able to handle questions like:
+## Run The Frontend
 
-- What is the current GDP of the US?
-- What is the unemployment rate in Japan?
-- What is the current interest rate set by the Federal Reserve?
-- Plot the GDP growth rate in the US over the past 10 years.
-- Plot US unemployment rate over the past 20 years.
+Start the API first, then:
 
-**Bonus**:
+```bash
+cd frontend
+pnpm run dev
+```
 
-- How has the relationship between inflation and unemployment in the US changed over the past 30 years?
-- Compare GDP growth rates between the US and the Eurozone over the last decade. Which economy showed more volatility?
-- What tends to happen to the US dollar exchange rate when the Fed raises interest rates? Show the historical pattern.
-- Is there a lag between changes in the federal funds rate and changes in the unemployment rate? If so, how long is it typically?
+The frontend defaults to `http://localhost:8000/chat`. To point it elsewhere:
 
-## What We're Looking For
+```bash
+VITE_CHAT_API_URL=http://localhost:8000/chat pnpm run dev
+```
 
-**Architecture & Extensibility** — How well does the system support adding new data sources, new types of analysis, or more complex queries? Would another engineer be able to pick this up and extend it?
+## Tests
 
-**Code Quality** — Clean, readable, well-organized code. Good abstractions that aren't over-engineered.
+There is one smoke test that uses the real OpenAI key to verify the LangChain/OpenAI planning path:
 
-**Writeup** — This is critical. We want to understand your thinking:
-- How does your architecture work, and why did you make the choices you did?
-- How would the system be extended to support additional data sources (e.g., World Bank, IMF, proprietary datasets) and data types (e.g. SEC filings)?
-- How would it handle more complex queries?
-- What would need to change to make this production-ready?
-- What tradeoffs did you make given the time constraint?
+```bash
+cd backend
+poetry run python -m unittest tests.test_openai_smoke
+```
 
-**Functionality** — Does the system work? Can it answer questions accurately and cite its sources?
+It skips if `OPENAI_API_KEY` is missing.
 
-**Testing** — Meaningful test coverage that validates core behavior, not just line coverage.
+## MacroSpecialist API
 
-## Submission Guidelines
+Main class: `submission.macro_specialist.MacroSpecialist`
 
-Submit a zip file containing:
+```python
+from submission.macro_specialist import MacroSpecialist
 
-1. Complete source code
-2. A **README** with:
-   - Setup instructions (including API key configuration and any data ingestion steps)
-   - How to run the system and interact with it
-   - API documentation for the MacroSpecialist class
-3. A **writeup** (2–3 pages) covering the points described above — architecture decisions, extensibility plan, tradeoffs, and what you'd do with more time
+specialist = MacroSpecialist()
+response = specialist.ask("Compare GDP growth rates between the US and the Eurozone over the last decade.")
 
-Good luck! We look forward to seeing your approach.
+print(response.answer)
+print(response.sources)
+print(response.chart_path)
+```
+
+`MacroSpecialist.ask(question: str) -> SpecialistResponse`
+
+The response contains:
+
+- `answer`: concise model-written answer grounded in FRED observations
+- `series`: selected FRED series metadata
+- `sources`: readable FRED source labels
+- `chart_path`: generated PNG path for plot/chart questions, otherwise `None`
+
+Supporting class: `FredClient`
+
+- `search_series(query, limit=5)` searches FRED series by text.
+- `observations(series_id, observation_start=None, limit=120)` returns a cleaned Pandas dataframe of dates and numeric values.
+
+## Notes
+
+The implementation uses LangChain for prompt composition and runnable chains, but keeps the OpenAI call direct through the official OpenAI client because the provided dependency set includes `langchain`, not `langchain-openai`.

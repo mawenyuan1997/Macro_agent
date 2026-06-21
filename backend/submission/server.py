@@ -6,7 +6,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from backend.submission.macro_specialist import MacroSpecialist
+from .macro_specialist import MacroSpecialist
 
 
 class ChatHandler(BaseHTTPRequestHandler):

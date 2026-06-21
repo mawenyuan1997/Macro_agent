@@ -4,7 +4,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from backend.submission.macro_specialist import MacroSpecialist
+try:
+    from backend.submission.macro_specialist import MacroSpecialist
+except ModuleNotFoundError:
+    from submission.macro_specialist import MacroSpecialist
 
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
