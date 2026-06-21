@@ -1,0 +1,29 @@
+import os
+import unittest
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from backend.submission.macro_specialist import MacroSpecialist
+
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+
+
+class DummyFredClient:
+    pass
+
+
+@unittest.skipUnless(os.environ.get("OPENAI_API_KEY"), "OPENAI_API_KEY is required")
+class OpenAISmokeTest(unittest.TestCase):
+    def test_openai_builds_a_fred_search_plan(self):
+        specialist = MacroSpecialist(fred_client=DummyFredClient())
+
+        plan = specialist._build_search_plan("What is the current GDP of the US?")
+
+        self.assertTrue(plan["search_queries"])
+        self.assertIsInstance(plan["needs_chart"], bool)
+
+
+if __name__ == "__main__":
+    unittest.main()
