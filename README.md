@@ -82,7 +82,8 @@ and returns:
   "answer": "...",
   "series": [],
   "sources": [],
-  "chart_path": null
+  "chart_path": null,
+  "chart_url": null
 }
 ```
 

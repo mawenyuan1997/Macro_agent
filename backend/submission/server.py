@@ -4,7 +4,10 @@ import argparse
 import json
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import gettempdir
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from .macro_specialist import MacroSpecialist
 
@@ -19,6 +22,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self._send_json({"status": "ok"})
             return
+
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/charts/"):
+            self._send_chart(parsed.path)
+            return
+
         self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
@@ -54,6 +63,25 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if body:
             self.wfile.write(body)
+
+    def _send_chart(self, path: str) -> None:
+        filename = Path(unquote(path)).name
+        if not filename.startswith("macro-specialist-") or not filename.endswith(".png"):
+            self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
+        chart_path = Path(gettempdir()) / filename
+        if not chart_path.exists():
+            self._send_json({"error": "Chart not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+
+        body = chart_path.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, format: str, *args: Any) -> None:
         return

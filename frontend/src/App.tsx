@@ -8,6 +8,7 @@ type ChatMessage = {
   role: Role
   content: string
   sources?: string[]
+  chartUrl?: string
 }
 
 const starterQuestions = [
@@ -74,6 +75,15 @@ function getSources(data: unknown): string[] {
     .filter(Boolean)
 }
 
+function getChartUrl(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') {
+    return undefined
+  }
+
+  const chartUrl = (data as Record<string, unknown>).chart_url
+  return typeof chartUrl === 'string' && chartUrl.trim() ? chartUrl : undefined
+}
+
 function App() {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages)
   const [input, setInput] = useState('')
@@ -123,6 +133,7 @@ function App() {
         role: 'assistant',
         content: getResponseText(data),
         sources: getSources(data),
+        chartUrl: getChartUrl(data),
       }
 
       setMessages((current) => [...current, assistantMessage])
@@ -173,6 +184,13 @@ function App() {
                     </span>
                   ))}
                 </div>
+              )}
+              {message.chartUrl && (
+                <img
+                  alt="Generated macroeconomic chart"
+                  className="message-chart"
+                  src={message.chartUrl}
+                />
               )}
             </article>
           ))}

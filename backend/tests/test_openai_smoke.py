@@ -1,5 +1,6 @@
 import os
 import unittest
+from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -22,12 +23,15 @@ class OpenAISmokeTest(unittest.TestCase):
     def test_openai_builds_a_fred_search_plan(self):
         specialist = MacroSpecialist(fred_client=DummyFredClient())
 
-        raw_plan = specialist.planner_chain.invoke({"question": "What is the current GDP of the US?"})
-        plan = specialist._parse_json(raw_plan)
+        raw_plan = specialist.planner_chain.invoke(
+            {"question": "What is the current GDP of the US?", "today": date.today().isoformat()}
+        )
+        plan = specialist._normalize_plan(specialist._parse_json(raw_plan))
 
         self.assertTrue(plan["search_queries"])
         self.assertIsInstance(plan["needs_chart"], bool)
         self.assertIn("observation_start", plan)
+        self.assertIn("observation_end", plan)
 
 
 if __name__ == "__main__":

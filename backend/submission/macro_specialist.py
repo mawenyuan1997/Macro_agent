@@ -53,6 +53,7 @@ class SpecialistResponse:
     series: list[FredSeries]
     sources: list[str]
     chart_path: str | None = None
+    chart_url: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +61,7 @@ class SpecialistResponse:
             "series": [series.__dict__ for series in self.series],
             "sources": self.sources,
             "chart_path": self.chart_path,
+            "chart_url": self.chart_url,
         }
 
 
@@ -109,6 +111,7 @@ class FredClient:
         series_id: str,
         *,
         observation_start: str | None = None,
+        observation_end: str | None = None,
         limit: int = 120,
     ) -> pd.DataFrame:
         params: dict[str, Any] = {
@@ -118,6 +121,8 @@ class FredClient:
         }
         if observation_start:
             params["observation_start"] = observation_start
+        if observation_end:
+            params["observation_end"] = observation_end
 
         payload = self._get("series/observations", params)
         rows = payload.get("observations", [])
@@ -155,11 +160,13 @@ class MacroSpecialist:
 
         selected = series[: min(3, len(series))]
         start_date = plan.get("observation_start")
+        end_date = plan.get("observation_end")
         observations = {
             item.id: self.fred.observations(
                 item.id,
                 observation_start=start_date,
-                limit=240 if start_date else 120,
+                observation_end=end_date,
+                limit=5000 if start_date or end_date else 120,
             )
             for item in selected
         }
@@ -167,7 +174,14 @@ class MacroSpecialist:
         chart_path = self._maybe_plot(question, selected, observations, needs_chart=bool(plan.get("needs_chart")))
         answer = self._write_answer(question, selected, observations, chart_path)
         sources = [f"FRED series {item.id}: {item.title}" for item in selected]
-        return SpecialistResponse(answer=answer, series=selected, sources=sources, chart_path=chart_path)
+        chart_url = f"/charts/{Path(chart_path).name}" if chart_path else None
+        return SpecialistResponse(
+            answer=answer,
+            series=selected,
+            sources=sources,
+            chart_path=chart_path,
+            chart_url=chart_url,
+        )
 
     def _build_planner_chain(self):
         prompt = PromptTemplate.from_template(
@@ -177,7 +191,9 @@ Return only JSON with:
 - search_queries: 2 to 4 short strings likely to find FRED series.
 - needs_chart: true if the user asks to plot, chart, compare over time, or analyze a historical pattern.
 - observation_start: YYYY-MM-DD if the question asks for a date range or lookback window, otherwise null.
+- observation_end: YYYY-MM-DD if the question names an end date, otherwise null.
 
+Today: {today}
 Question: {question}
 """
         )
@@ -189,7 +205,7 @@ Question: {question}
 
 Be concise, cite FRED series ids by name, and say when data is missing or not enough for a strong conclusion.
 Use the latest observations field for current-value questions.
-Mention a generated chart only when chart_path is not empty. If chart_path is empty, do not mention a chart.
+Mention that a chart is shown below only when chart_available is true. Do not print file paths or URLs.
 
 Question:
 {question}
@@ -203,8 +219,8 @@ Recent observations:
 Latest observations:
 {latest_observations}
 
-Chart path:
-{chart_path}
+Chart available:
+{chart_available}
 """
         )
         return prompt | RunnableLambda(self._call_openai) | StrOutputParser()
@@ -227,34 +243,59 @@ Chart path:
     def _build_search_plan(self, question: str) -> dict[str, Any]:
         fallback = self._fallback_queries(question)
         try:
-            raw = self.planner_chain.invoke({"question": question})
-            parsed = self._parse_json(raw)
+            raw = self.planner_chain.invoke({"question": question, "today": date.today().isoformat()})
+            parsed = self._normalize_plan(self._parse_json(raw))
             queries = parsed.get("search_queries") or fallback
             needs_chart = parsed.get("needs_chart")
             return {
                 "search_queries": self._normalize_queries(queries, fallback),
-                "needs_chart": needs_chart if isinstance(needs_chart, bool) else self._looks_like_chart(question),
-                "observation_start": self._normalize_observation_start(parsed.get("observation_start"))
-                or self._infer_start_date(question),
+                "needs_chart": needs_chart if isinstance(needs_chart, bool) else False,
+                "observation_start": self._normalize_date(parsed.get("observation_start")),
+                "observation_end": self._normalize_date(parsed.get("observation_end")),
             }
         except Exception:
             return {
                 "search_queries": fallback,
-                "needs_chart": self._looks_like_chart(question),
-                "observation_start": self._infer_start_date(question),
+                "needs_chart": False,
+                "observation_start": None,
+                "observation_end": None,
             }
 
     def _discover_series(self, plan: dict[str, Any]) -> list[FredSeries]:
-        seen: set[str] = set()
-        results: list[FredSeries] = []
+        results: dict[str, tuple[int, FredSeries]] = {}
         for query in plan["search_queries"]:
+            query_tokens = self._query_tokens(query)
             for series in self.fred.search_series(query, limit=5):
-                if series.id not in seen:
-                    seen.add(series.id)
-                    results.append(series)
-            if len(results) >= 5:
+                score = self._series_relevance_score(series, query_tokens)
+                previous = results.get(series.id)
+                if previous is None or score > previous[0]:
+                    results[series.id] = (score, series)
+            if len(results) >= 8:
                 break
-        return sorted(results, key=lambda item: item.popularity, reverse=True)
+        return [
+            series
+            for _, series in sorted(
+                results.values(),
+                key=lambda item: (item[0], item[1].popularity),
+                reverse=True,
+            )
+        ]
+
+    @staticmethod
+    def _query_tokens(query: str) -> set[str]:
+        stopwords = {"the", "and", "for", "with", "over", "past", "last", "rate", "rates", "usa", "u", "s"}
+        return {
+            token
+            for token in re.findall(r"[a-z0-9]+", query.lower())
+            if len(token) > 2 and token not in stopwords
+        }
+
+    @staticmethod
+    def _series_relevance_score(series: FredSeries, query_tokens: set[str]) -> int:
+        haystack = f"{series.id} {series.title}".lower()
+        token_score = sum(1 for token in query_tokens if token in haystack)
+        exact_title_bonus = 3 if " ".join(sorted(query_tokens)) and all(token in haystack for token in query_tokens) else 0
+        return (token_score + exact_title_bonus) * 100 + series.popularity
 
     def _write_answer(
         self,
@@ -287,7 +328,7 @@ Chart path:
                 "series_metadata": json.dumps(metadata, indent=2),
                 "observations": json.dumps(recent, indent=2),
                 "latest_observations": json.dumps(latest, indent=2),
-                "chart_path": chart_path or "",
+                "chart_available": bool(chart_path),
             }
         )
 
@@ -341,12 +382,16 @@ Chart path:
         return json.loads(match.group(0))
 
     @staticmethod
+    def _normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
+        return {str(key).strip(): value for key, value in plan.items()}
+
+    @staticmethod
     def _normalize_queries(values: Iterable[Any], fallback: list[str]) -> list[str]:
         queries = [str(value).strip() for value in values if str(value).strip()]
         return queries[:4] or fallback
 
     @staticmethod
-    def _normalize_observation_start(value: Any) -> str | None:
+    def _normalize_date(value: Any) -> str | None:
         if value is None:
             return None
 
@@ -358,19 +403,6 @@ Chart path:
             return None
 
         return candidate
-
-    @staticmethod
-    def _looks_like_chart(question: str) -> bool:
-        lowered = question.lower()
-        return any(token in lowered for token in ["plot", "chart", "graph", "over time", "historical", "trend"])
-
-    @staticmethod
-    def _infer_start_date(question: str) -> str | None:
-        match = re.search(r"past\s+(\d{1,2})\s+years|last\s+(\d{1,2})\s+years", question.lower())
-        if not match:
-            return None
-        years = int(next(group for group in match.groups() if group))
-        return f"{date.today().year - years}-01-01"
 
     @staticmethod
     def _fallback_queries(question: str) -> list[str]:
