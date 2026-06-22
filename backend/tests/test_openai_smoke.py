@@ -6,16 +6,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 try:
-    from backend.submission.macro_specialist import MacroSpecialist
+    from backend.submission.macro_specialist import FredClient, MacroSpecialist
 except ModuleNotFoundError:
-    from submission.macro_specialist import MacroSpecialist
+    from submission.macro_specialist import FredClient, MacroSpecialist
 
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
-
-
-class DummyFredClient:
-    pass
 
 
 @unittest.skipUnless(
@@ -24,21 +20,23 @@ class DummyFredClient:
 )
 class OpenAISmokeTest(unittest.TestCase):
     def test_openai_builds_a_fred_search_plan(self):
-        specialist = MacroSpecialist(fred_client=DummyFredClient())
+        specialist = MacroSpecialist(data_source_clients=[])
 
         raw_plan = specialist.planner_chain.invoke(
             {"question": "What is the current GDP of the US?", "today": date.today().isoformat()}
         )
         plan = specialist._normalize_plan(specialist._parse_json(raw_plan))
 
-        self.assertTrue(plan["search_queries"])
+        data_requests = plan.get("data_requests") or []
+        search_queries = plan.get("search_queries") or []
+        self.assertTrue(data_requests or search_queries)
         self.assertIsInstance(plan["needs_chart"], bool)
         self.assertIn("observation_start", plan)
         self.assertIn("observation_end", plan)
 
     def test_ask_real_gdp_uses_latest_fred_value(self):
         specialist = MacroSpecialist()
-        expected = specialist.fred.observations("GDPC1", limit=1)
+        expected = FredClient().observations("GDPC1", limit=1)
         latest = specialist._latest_observation(expected)
         self.assertIsNotNone(latest)
 

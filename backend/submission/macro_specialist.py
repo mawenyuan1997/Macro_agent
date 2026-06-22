@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -37,7 +38,8 @@ FRED_BASE_URL = "https://api.stlouisfed.org/fred"
 
 
 @dataclass(frozen=True)
-class FredSeries:
+class MacroSeries:
+    source: str
     id: str
     title: str
     frequency: str
@@ -50,7 +52,7 @@ class FredSeries:
 @dataclass(frozen=True)
 class SpecialistResponse:
     answer: str
-    series: list[FredSeries]
+    series: list[MacroSeries]
     sources: list[str]
     chart_path: str | None = None
     chart_url: str | None = None
@@ -65,8 +67,118 @@ class SpecialistResponse:
         }
 
 
-class FredClient:
+@dataclass(frozen=True)
+class DataSourceResult:
+    source_name: str
+    series: list[MacroSeries]
+    observations: dict[str, pd.DataFrame]
+    sources: list[str]
+
+
+@dataclass(frozen=True)
+class DataRequest:
+    source: str
+    query_type: str
+    query: str
+    params: dict[str, Any]
+
+
+class DataSourceClient(ABC):
+    name: str
+    default_query_type = "search"
+
+    def retrieve(self, plan: dict[str, Any]) -> DataSourceResult:
+        """Return data relevant to the planner output."""
+        series_by_key: dict[str, MacroSeries] = {}
+        date_ranges: dict[str, tuple[str | None, str | None]] = {}
+
+        for request in self._requests_for_plan(plan):
+            observation_start, observation_end = self._date_range_for_request(request, plan)
+            for series in self.search(request):
+                key = self.observation_key(series)
+                if key not in series_by_key:
+                    series_by_key[key] = series
+                    date_ranges[key] = (observation_start, observation_end)
+
+        series = list(series_by_key.values())
+        observations = {
+            self.observation_key(item): self.observations(
+                item.id,
+                observation_start=date_ranges[self.observation_key(item)][0],
+                observation_end=date_ranges[self.observation_key(item)][1],
+                limit=5000
+                if date_ranges[self.observation_key(item)][0] or date_ranges[self.observation_key(item)][1]
+                else 120,
+            )
+            for item in series
+        }
+        return DataSourceResult(
+            source_name=self.name,
+            series=series,
+            observations=observations,
+            sources=[self.source_label(item) for item in series],
+        )
+
+    @staticmethod
+    def observation_key(series: MacroSeries) -> str:
+        return f"{series.source}:{series.id}"
+
+    def _requests_for_plan(self, plan: dict[str, Any]) -> list[DataRequest]:
+        requests_for_source = [
+            request
+            for request in plan.get("data_requests", [])
+            if request.source == self.name
+        ]
+        if requests_for_source:
+            return requests_for_source
+
+        return [
+            DataRequest(
+                source=self.name,
+                query_type=self.default_query_type,
+                query=query,
+                params={
+                    "observation_start": plan.get("observation_start"),
+                    "observation_end": plan.get("observation_end"),
+                },
+            )
+            for query in plan.get("search_queries", [])
+        ]
+
+    @staticmethod
+    def _date_range_for_request(
+        request: DataRequest,
+        plan: dict[str, Any],
+    ) -> tuple[str | None, str | None]:
+        return (
+            request.params.get("observation_start") or plan.get("observation_start"),
+            request.params.get("observation_end") or plan.get("observation_end"),
+        )
+
+    @abstractmethod
+    def search(self, request: DataRequest) -> list[MacroSeries]:
+        """Return candidate series/documents for a source-specific request."""
+
+    @abstractmethod
+    def observations(
+        self,
+        series_id: str,
+        *,
+        observation_start: str | None = None,
+        observation_end: str | None = None,
+        limit: int = 120,
+    ) -> pd.DataFrame:
+        """Return normalized dated observations for a source item."""
+
+    def source_label(self, series: MacroSeries) -> str:
+        return f"{series.source.upper()} series {series.id}: {series.title}"
+
+
+class FredClient(DataSourceClient):
     """Small FRED API client for series discovery and observations."""
+
+    name = "fred"
+    default_query_type = "series_search"
 
     def __init__(self, api_key: str | None = None, timeout: float = 15.0):
         self.api_key = api_key or os.environ.get("FRED_API_KEY")
@@ -83,7 +195,21 @@ class FredClient:
         response.raise_for_status()
         return response.json()
 
-    def search_series(self, query: str, limit: int = 5) -> list[FredSeries]:
+    def search(self, request: DataRequest) -> list[MacroSeries]:
+        if request.query_type == "series_id":
+            return [self.series(request.query)]
+        if request.query_type in {"series_search", "search"}:
+            return self.search_series(request.query, limit=int(request.params.get("limit") or 5))
+        return []
+
+    def series(self, series_id: str) -> MacroSeries:
+        payload = self._get("series", {"series_id": series_id})
+        rows = payload.get("seriess", [])
+        if not rows:
+            raise ValueError(f"FRED series not found: {series_id}")
+        return self._to_series(rows[0])
+
+    def search_series(self, query: str, limit: int = 5) -> list[MacroSeries]:
         payload = self._get(
             "series/search",
             {
@@ -93,18 +219,20 @@ class FredClient:
                 "sort_order": "desc",
             },
         )
-        return [
-            FredSeries(
-                id=item["id"],
-                title=item.get("title", item["id"]),
-                frequency=item.get("frequency", ""),
-                units=item.get("units", ""),
-                seasonal_adjustment=item.get("seasonal_adjustment", ""),
-                popularity=int(item.get("popularity") or 0),
-                notes=item.get("notes", ""),
-            )
-            for item in payload.get("seriess", [])
-        ]
+        return [self._to_series(item) for item in payload.get("seriess", [])]
+
+    @staticmethod
+    def _to_series(item: dict[str, Any]) -> MacroSeries:
+        return MacroSeries(
+            source="fred",
+            id=item["id"],
+            title=item.get("title", item["id"]),
+            frequency=item.get("frequency", ""),
+            units=item.get("units", ""),
+            seasonal_adjustment=item.get("seasonal_adjustment", ""),
+            popularity=int(item.get("popularity") or 0),
+            notes=item.get("notes", ""),
+        )
 
     def observations(
         self,
@@ -137,16 +265,16 @@ class FredClient:
 
 
 class MacroSpecialist:
-    """Retrieves macroeconomic series from FRED and summarizes them with OpenAI."""
+    """Retrieves macroeconomic data from configured sources and summarizes it with OpenAI."""
 
     def __init__(
         self,
         *,
-        fred_client: FredClient | None = None,
+        data_source_clients: list[DataSourceClient] | None = None,
         openai_client: OpenAI | None = None,
         model: str = DEFAULT_MODEL,
     ):
-        self.fred = fred_client or FredClient()
+        self.data_source_clients = data_source_clients if data_source_clients is not None else [FredClient()]
         self.openai = openai_client or OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
         self.model = model
         self.planner_chain = self._build_planner_chain()
@@ -154,44 +282,42 @@ class MacroSpecialist:
 
     def ask(self, question: str) -> SpecialistResponse:
         plan = self._build_search_plan(question)
-        series = self._discover_series(plan)
+        evidence = self._retrieve_evidence(plan)
+        series = evidence.series
         if not series:
-            raise ValueError("No matching FRED series were found for this question.")
+            raise ValueError("No matching macroeconomic data was found for this question.")
 
-        selected = series[: min(3, len(series))]
-        start_date = plan.get("observation_start")
-        end_date = plan.get("observation_end")
-        observations = {
-            item.id: self.fred.observations(
-                item.id,
-                observation_start=start_date,
-                observation_end=end_date,
-                limit=5000 if start_date or end_date else 120,
-            )
-            for item in selected
-        }
-
-        chart_path = self._maybe_plot(question, selected, observations, needs_chart=bool(plan.get("needs_chart")))
-        answer = self._write_answer(question, selected, observations, chart_path)
-        sources = [f"FRED series {item.id}: {item.title}" for item in selected]
+        chart_path = self._maybe_plot(question, series, evidence.observations, needs_chart=bool(plan.get("needs_chart")))
+        answer = self._write_answer(question, series, evidence.observations, chart_path)
         chart_url = f"/charts/{Path(chart_path).name}" if chart_path else None
         return SpecialistResponse(
             answer=answer,
-            series=selected,
-            sources=sources,
+            series=series,
+            sources=evidence.sources,
             chart_path=chart_path,
             chart_url=chart_url,
         )
 
     def _build_planner_chain(self):
         prompt = PromptTemplate.from_template(
-            """You turn user macroeconomics questions into concise FRED search queries.
+            """You turn user macroeconomics questions into source-specific macro data requests.
 
 Return only JSON with:
-- search_queries: 2 to 4 short strings likely to find FRED series.
+- data_requests: a list of source-specific requests. Each request has:
+  - source: currently use "fred" for public macroeconomic time series.
+  - query_type: for fred, use "series_id" when an exact FRED id is obvious, otherwise "series_search".
+  - query: exact id for "series_id", or a concise search string for "series_search".
+  - params: object containing source-specific params. Put observation_start and observation_end here when relevant.
+- search_queries: optional legacy fallback list of concise search strings.
 - needs_chart: true if the user asks to plot, chart, compare over time, or analyze a historical pattern.
 - observation_start: YYYY-MM-DD if the question asks for a date range or lookback window, otherwise null.
 - observation_end: YYYY-MM-DD if the question names an end date, otherwise null.
+
+Examples:
+- Current real GDP should use fred series_id GDPC1.
+- Current nominal GDP should use fred series_id GDP.
+- US unemployment rate should use fred series_id UNRATE.
+- Federal funds rate should use fred series_id FEDFUNDS.
 
 Today: {today}
 Question: {question}
@@ -201,7 +327,7 @@ Question: {question}
 
     def _build_answer_chain(self):
         prompt = PromptTemplate.from_template(
-            """You are a macroeconomics analyst. Answer using only the supplied FRED data.
+            """You are a macroeconomics analyst. Answer using only the supplied data.
 
 Be concise, cite FRED series ids by name, and say when data is missing or not enough for a strong conclusion.
 Use the latest observations field for current-value questions, and include the exact latest numeric value from that field.
@@ -247,66 +373,58 @@ Chart available:
             parsed = self._normalize_plan(self._parse_json(raw))
             queries = parsed.get("search_queries") or fallback
             needs_chart = parsed.get("needs_chart")
+            observation_start = self._normalize_date(parsed.get("observation_start"))
+            observation_end = self._normalize_date(parsed.get("observation_end"))
             return {
+                "data_requests": self._normalize_data_requests(
+                    parsed.get("data_requests"),
+                    observation_start=observation_start,
+                    observation_end=observation_end,
+                ),
                 "search_queries": self._normalize_queries(queries, fallback),
                 "needs_chart": needs_chart if isinstance(needs_chart, bool) else False,
-                "observation_start": self._normalize_date(parsed.get("observation_start")),
-                "observation_end": self._normalize_date(parsed.get("observation_end")),
+                "observation_start": observation_start,
+                "observation_end": observation_end,
             }
         except Exception:
             return {
+                "data_requests": self._fallback_data_requests(fallback),
                 "search_queries": fallback,
                 "needs_chart": False,
                 "observation_start": None,
                 "observation_end": None,
             }
 
-    def _discover_series(self, plan: dict[str, Any]) -> list[FredSeries]:
-        results: dict[str, tuple[int, FredSeries]] = {}
-        for query in plan["search_queries"]:
-            query_tokens = self._query_tokens(query)
-            for series in self.fred.search_series(query, limit=5):
-                score = self._series_relevance_score(series, query_tokens)
-                previous = results.get(series.id)
-                if previous is None or score > previous[0]:
-                    results[series.id] = (score, series)
-            if len(results) >= 8:
-                break
-        return [
-            series
-            for _, series in sorted(
-                results.values(),
-                key=lambda item: (item[0], item[1].popularity),
-                reverse=True,
-            )
-        ]
+    def _retrieve_evidence(self, plan: dict[str, Any]) -> DataSourceResult:
+        all_series: list[MacroSeries] = []
+        all_observations: dict[str, pd.DataFrame] = {}
+        all_sources: list[str] = []
 
-    @staticmethod
-    def _query_tokens(query: str) -> set[str]:
-        stopwords = {"the", "and", "for", "with", "over", "past", "last", "rate", "rates", "usa", "u", "s"}
-        return {
-            token
-            for token in re.findall(r"[a-z0-9]+", query.lower())
-            if len(token) > 2 and token not in stopwords
-        }
+        for client in self.data_source_clients:
+            result = client.retrieve(plan)
+            all_series.extend(result.series)
+            all_observations.update(result.observations)
+            all_sources.extend(result.sources)
 
-    @staticmethod
-    def _series_relevance_score(series: FredSeries, query_tokens: set[str]) -> int:
-        haystack = f"{series.id} {series.title}".lower()
-        token_score = sum(1 for token in query_tokens if token in haystack)
-        exact_title_bonus = 3 if " ".join(sorted(query_tokens)) and all(token in haystack for token in query_tokens) else 0
-        return (token_score + exact_title_bonus) * 100 + series.popularity
+        return DataSourceResult(
+            source_name="combined",
+            series=all_series,
+            observations=all_observations,
+            sources=all_sources,
+        )
 
     def _write_answer(
         self,
         question: str,
-        series: list[FredSeries],
+        series: list[MacroSeries],
         observations: dict[str, pd.DataFrame],
         chart_path: str | None,
     ) -> str:
         metadata = [
             {
                 "id": item.id,
+                "observation_key": DataSourceClient.observation_key(item),
+                "source": item.source,
                 "title": item.title,
                 "frequency": item.frequency,
                 "units": item.units,
@@ -346,7 +464,7 @@ Chart available:
     def _maybe_plot(
         self,
         question: str,
-        series: list[FredSeries],
+        series: list[MacroSeries],
         observations: dict[str, pd.DataFrame],
         *,
         needs_chart: bool,
@@ -354,7 +472,12 @@ Chart available:
         if not needs_chart:
             return None
 
-        usable = [(item, observations[item.id]) for item in series if not observations[item.id].empty]
+        usable = [
+            (item, observations[DataSourceClient.observation_key(item)])
+            for item in series
+            if DataSourceClient.observation_key(item) in observations
+            and not observations[DataSourceClient.observation_key(item)].empty
+        ]
         if not usable:
             return None
 
@@ -389,6 +512,60 @@ Chart available:
     def _normalize_queries(values: Iterable[Any], fallback: list[str]) -> list[str]:
         queries = [str(value).strip() for value in values if str(value).strip()]
         return queries[:4] or fallback
+
+    def _normalize_data_requests(
+        self,
+        values: Any,
+        *,
+        observation_start: str | None,
+        observation_end: str | None,
+    ) -> list[DataRequest]:
+        if not isinstance(values, list):
+            return []
+
+        requests: list[DataRequest] = []
+        for value in values:
+            if not isinstance(value, dict):
+                continue
+
+            source = str(value.get("source") or "fred").strip().lower()
+            query_type = str(value.get("query_type") or "series_search").strip()
+            query = str(value.get("query") or "").strip()
+            params = value.get("params") if isinstance(value.get("params"), dict) else {}
+
+            if not query:
+                continue
+
+            normalized_params = dict(params)
+            normalized_params["observation_start"] = (
+                self._normalize_date(normalized_params.get("observation_start")) or observation_start
+            )
+            normalized_params["observation_end"] = (
+                self._normalize_date(normalized_params.get("observation_end")) or observation_end
+            )
+
+            requests.append(
+                DataRequest(
+                    source=source,
+                    query_type=query_type,
+                    query=query,
+                    params=normalized_params,
+                )
+            )
+
+        return requests
+
+    @staticmethod
+    def _fallback_data_requests(queries: list[str]) -> list[DataRequest]:
+        return [
+            DataRequest(
+                source="fred",
+                query_type="series_search",
+                query=query,
+                params={"observation_start": None, "observation_end": None},
+            )
+            for query in queries
+        ]
 
     @staticmethod
     def _normalize_date(value: Any) -> str | None:
