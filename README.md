@@ -1,8 +1,5 @@
 # AI Macro Specialist
 
-This project implements a small macroeconomic analyst that discovers FRED series, retrieves observations, and uses OpenAI through a LangChain prompt pipeline to answer user questions.
-
-The backend is the core submission. The frontend is a simple Vite chat UI that can post to the backend `/chat` endpoint.
 
 ## Setup
 
@@ -42,61 +39,16 @@ cd frontend
 pnpm install
 ```
 
-## Run The Backend
-
-From the `backend` directory:
-
-```bash
-poetry run python -m submission.macro_specialist "What is the current GDP of the US?"
-```
-
-For JSON output:
-
-```bash
-poetry run python -m submission.macro_specialist --json "Plot US unemployment rate over the past 20 years."
-```
-
-To run the HTTP API used by the frontend:
-
-```bash
-poetry run python -m submission.server --port 8000
-```
-
-The API exposes:
-
-```text
-GET  /health
-POST /chat
-```
-
-`POST /chat` accepts:
-
-```json
-{ "question": "What is the current interest rate set by the Federal Reserve?" }
-```
-
-and returns:
-
-```json
-{
-  "answer": "...",
-  "series": [],
-  "sources": [],
-  "chart_path": null,
-  "chart_url": null
-}
-```
-
 ## Run The Frontend
 
-Start the API first, then:
+Start the API first on port 8000, then:
 
 ```bash
 cd frontend
 pnpm run dev
 ```
 
-In development, Vite proxies `/chat` to `http://127.0.0.1:8000/chat`. To point the UI at another backend:
+In development, Vite proxies `/chat`, `/charts`, and `/health` to `http://127.0.0.1:8000`. To point the UI at another backend:
 
 ```bash
 VITE_CHAT_API_URL=http://localhost:8000/chat pnpm run dev
@@ -104,7 +56,7 @@ VITE_CHAT_API_URL=http://localhost:8000/chat pnpm run dev
 
 ## Tests
 
-There is one smoke test that uses the real OpenAI key to verify the LangChain/OpenAI planning path:
+The smoke tests use the real OpenAI and FRED keys to verify the LangChain/OpenAI planning path and one grounded answer:
 
 ```bash
 cd backend
@@ -118,7 +70,7 @@ cd backend
 .venv/bin/python -m unittest tests.test_openai_smoke
 ```
 
-It skips if `OPENAI_API_KEY` is missing.
+They skip if `OPENAI_API_KEY` or `FRED_API_KEY` is missing.
 
 ## MacroSpecialist API
 
@@ -132,22 +84,22 @@ response = specialist.ask("Compare GDP growth rates between the US and the Euroz
 
 print(response.answer)
 print(response.sources)
-print(response.chart_path)
+print(response.chart_url)
 ```
 
 `MacroSpecialist.ask(question: str) -> SpecialistResponse`
 
 The response contains:
 
-- `answer`: concise model-written answer grounded in FRED observations
-- `series`: selected FRED series metadata
-- `sources`: readable FRED source labels
-- `chart_path`: generated PNG path for plot/chart questions, otherwise `None`
+- `answer`: concise model-written answer grounded in retrieved observations
+- `series`: selected series metadata from the data source clients
+- `sources`: readable source labels
+- `chart_path` / `chart_url`: generated PNG path and browser URL for plot/chart questions, otherwise `None`
 
-Supporting class: `FredClient`
+Supporting classes: `DataSourceClient`, `FredClient`
 
 - `search_series(query, limit=5)` searches FRED series by text.
-- `observations(series_id, observation_start=None, limit=120)` returns a cleaned Pandas dataframe of dates and numeric values.
+- `observations(series_id, observation_start=None, observation_end=None, limit=120)` returns a cleaned Pandas dataframe of dates and numeric values.
 
 ## Notes
 
